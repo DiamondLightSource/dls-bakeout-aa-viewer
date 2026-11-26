@@ -12,7 +12,12 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 description = "A tool for viewing archived PVs associated with diamond deb bakeout racks"
-dependencies = [] # Add project dependencies here, e.g. ["click", "numpy"]
+dependencies = [
+    "numpy",
+    "pyqtgraph>=0.13.7",
+    # 6.10+ wheels need glibc 2.34; 6.9 is the last for RHEL 8 (glibc 2.28)
+    "pyside6-essentials>=6.9,<6.10",
+]
 dynamic = ["version"]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -50,6 +55,13 @@ version_file = "src/dls_bakeout_aa_viewer/_version.py"
 [tool.pyright]
 typeCheckingMode = "strict"
 reportMissingImports = false # Ignore missing stubs in imported modules
+# pyqtgraph is untyped, so its values are Unknown throughout
+reportMissingTypeStubs = false
+reportUnknownMemberType = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false
+reportUnknownParameterType = false
+reportUnknownLambdaType = false
 
 [tool.pytest.ini_options]
 # Run pytest with all our checkers, and don't spam us with massive tracebacks on error
