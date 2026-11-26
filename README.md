@@ -5,30 +5,29 @@
 
 # dls_bakeout_aa_viewer
 
-A tool for viewing archived PVs associated with diamond deb bakeout racks
+View archived bakeout data by **vessel** rather than by rack.
 
-This is where you should write a short paragraph that describes what your module does,
-how it does it, and why people should use it.
+The DEB bakeout racks (BK01B/02B/03B) archive PVs named after the rack. The
+operator records the vessel being baked in `BKxxB-VA-PLC-01:GIRDER_CELL` and
+`:GIRDER_TYPE`; this tool searches those on the archiver for a chosen cell and
+girder type, lists every period that vessel was on bake (and on which rack),
+and plots the rack's pressures and PID temperatures for the chosen period.
 
 What            | Where
 :---:           | :---:
 Source          | <https://github.com/DiamondLightSource/dls-bakeout-aa-viewer>
 PyPI            | `pip install dls-bakeout-aa-viewer`
-Docker          | `docker run ghcr.io/diamondlightsource/dls-bakeout-aa-viewer:latest`
 Releases        | <https://github.com/DiamondLightSource/dls-bakeout-aa-viewer/releases>
 
-This is where you should put some images or code snippets that illustrate
-some relevant examples. If it is a library then you might put some
-introductory code here:
-
-```python
-from dls_bakeout_aa_viewer import __version__
-
-print(f"Hello dls_bakeout_aa_viewer {__version__}")
+```
+uvx dls-bakeout-aa-viewer           # against archappl6064
+uvx dls-bakeout-aa-viewer --demo    # generated data, no archiver needed
 ```
 
-Or if it is a commandline tool then you might put some example commands here:
+From a checkout: `uv run dls-bakeout-aa-viewer [--demo]`.
 
-```
-python -m dls_bakeout_aa_viewer --version
-```
+In the plot: mouse wheel / drag zooms and pans time (each Y axis autoscales to
+what is visible), the cursor readout on the left shows every plotted PV at the
+mouse position, and the data can be exported as CSV or PNG.
+
+See [REQUIREMENTS.md](REQUIREMENTS.md) for the full behaviour.
