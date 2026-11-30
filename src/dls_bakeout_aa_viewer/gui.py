@@ -39,6 +39,7 @@ from .model import (
     TEMP_KINDS,
     Series,
     pressure_pvs,
+    step_xy,
     temp_pv,
 )
 from .periods import BakePeriod, find_periods
@@ -116,6 +117,7 @@ class MainWindow(QMainWindow):
         self.history: dict[str, tuple[Series, Series]] = {}
         self.errors: dict[str, str] = {}
         self.periods: list[BakePeriod] = []
+        self.vessels: list[tuple[int, int]] = []  # (cell, girder type) per period
         self.plots: dict[BakePeriod, PlotWindow] = {}
         self.runner = _Runner(self._history_loaded, self._history_failed)
 
@@ -125,6 +127,9 @@ class MainWindow(QMainWindow):
         self.gtype = QComboBox()
         for v, name in GIRDER_TYPES.items():
             self.gtype.addItem(name, v)
+        self.all_bakes = QPushButton("All")
+        self.all_bakes.setCheckable(True)
+        self.all_bakes.setToolTip("List every bake of every vessel on all racks")
         self.refresh = QPushButton("Refresh")
         self.refresh.setToolTip("Re-read girder cell/type history from the archiver")
 
@@ -134,11 +139,15 @@ class MainWindow(QMainWindow):
         top.addSpacing(12)
         top.addWidget(QLabel("Girder"))
         top.addWidget(self.gtype)
+        top.addSpacing(12)
+        top.addWidget(self.all_bakes)
         top.addStretch()
         top.addWidget(self.refresh)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Rack", "Start", "End", "Duration"])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["Rack", "Cell", "Girder", "Start", "End", "Duration"]
+        )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -155,10 +164,11 @@ class MainWindow(QMainWindow):
         w = QWidget()
         w.setLayout(lay)
         self.setCentralWidget(w)
-        self.resize(560, 420)
+        self.resize(680, 480)
 
         self.cell.currentIndexChanged.connect(self.update_periods)
         self.gtype.currentIndexChanged.connect(self.update_periods)
+        self.all_bakes.toggled.connect(self.update_periods)
         self.refresh.clicked.connect(self.load_history)
         self.table.cellClicked.connect(self.open_period)
         self.load_history()
@@ -193,29 +203,44 @@ class MainWindow(QMainWindow):
         self.update_periods()
 
     def update_periods(self) -> None:
-        cell, gtype = self.cell.currentData(), self.gtype.currentData()
-        self.periods = []
+        show_all = self.all_bakes.isChecked()
+        self.cell.setEnabled(not show_all)
+        self.gtype.setEnabled(not show_all)
+        if show_all:
+            vessels = [(c, t) for c in CELLS for t in GIRDER_TYPES]
+        else:
+            vessels = [(self.cell.currentData(), self.gtype.currentData())]
+        found: list[tuple[BakePeriod, tuple[int, int]]] = []
         now = time.time()
         for rack, (cells, types) in self.history.items():
-            self.periods += find_periods(rack, cells, types, cell, gtype, now)
-        self.periods.sort(key=lambda p: p.start, reverse=True)
-        self.table.setRowCount(len(self.periods))
-        for row, p in enumerate(self.periods):
+            for cell, gtype in vessels:
+                found += [
+                    (p, (cell, gtype))
+                    for p in find_periods(rack, cells, types, cell, gtype, now)
+                ]
+        found.sort(key=lambda f: f[0].start, reverse=True)
+        self.periods = [p for p, _ in found]
+        self.vessels = [v for _, v in found]
+        self.table.setRowCount(len(found))
+        for row, (p, (cell, gtype)) in enumerate(found):
             end = "on bake now" if p.ongoing else fmt_time(p.end)
-            for col, text in enumerate(
-                [p.rack, fmt_time(p.start), end, fmt_duration(p.duration)]
-            ):
+            texts = [
+                p.rack,
+                f"{cell:02d}",
+                GIRDER_TYPES[gtype],
+                fmt_time(p.start),
+                end,
+                fmt_duration(p.duration),
+            ]
+            for col, text in enumerate(texts):
                 self.table.setItem(row, col, QTableWidgetItem(text))
 
     def open_period(self, row: int, _col: int = 0) -> None:
         period = self.periods[row]
+        cell, gtype = self.vessels[row]
         win = self.plots.get(period)
         if win is None or not win.isVisible():
-            win = PlotWindow(
-                self.source,
-                period,
-                f"{self.cell.currentText()} {self.gtype.currentText()}",
-            )
+            win = PlotWindow(self.source, period, f"{cell:02d} {GIRDER_TYPES[gtype]}")
             self.plots[period] = win
         win.show()
         win.raise_()
@@ -237,6 +262,8 @@ PID_COLOURS = [
     "#7f7f7f",
     "#000000",
 ]
+# where pressures <= 0 are drawn on the log axis (below any real reading)
+PRESSURE_FLOOR = 1e-12
 TEMP_STYLES = {
     "TMON01": Qt.PenStyle.SolidLine,
     "TMON02": Qt.PenStyle.DashLine,
@@ -250,6 +277,21 @@ def curve_colour(pv: str) -> str:
     return PID_COLOURS[int(pv.split("PID-")[1][:2]) - 1]
 
 
+class AxisYViewBox(pg.ViewBox):
+    """Wheel/drag in the plot area act on time only; on a Y axis, on that axis.
+
+    pyqtgraph forwards axis events with ``axis=1``; plot-area events arrive with
+    ``axis=None`` and are restricted to X here, so flat traces on the two Y
+    axes can be pulled apart by dragging their axes.
+    """
+
+    def wheelEvent(self, ev: Any, axis: int | None = None) -> None:  # noqa: N802
+        super().wheelEvent(ev, axis=0 if axis is None else axis)
+
+    def mouseDragEvent(self, ev: Any, axis: int | None = None) -> None:  # noqa: N802
+        super().mouseDragEvent(ev, axis=0 if axis is None else axis)
+
+
 class PlotWindow(QMainWindow):
     def __init__(self, source: DataSource, period: BakePeriod, vessel: str) -> None:
         super().__init__()
@@ -260,12 +302,20 @@ class PlotWindow(QMainWindow):
         )
         self.data: dict[str, Series] = {}
         self.pending: set[str] = set()
+        self.problems: dict[str, str] = {}  # pv -> why it has nothing to plot
         self.curves: dict[str, pg.PlotDataItem] = {}
         self.runner = _Runner(self._fetched, self._fetch_failed)
 
         # --- signal selection
-        self.pressures = QCheckBox("Pressures (IMG-01…04)")
-        self.pressures.toggled.connect(self._selection_changed)
+        pressures = QGroupBox("Pressures")
+        prow = QHBoxLayout(pressures)
+        self.pressure_boxes: dict[str, QCheckBox] = {}
+        for pv in pressure_pvs(period.rack):
+            box = QCheckBox(pv.split("-VA-", 1)[1].removesuffix(":P"))
+            box.setToolTip(pv)
+            box.toggled.connect(self._selection_changed)
+            self.pressure_boxes[pv] = box
+            prow.addWidget(box)
         temps = QGroupBox("Temperatures")
         grid = QGridLayout(temps)
         self.temp_boxes: dict[str, QCheckBox] = {}
@@ -295,11 +345,12 @@ class PlotWindow(QMainWindow):
         export_csv.clicked.connect(self.export_csv)
         export_png = QPushButton("Export PNG…")
         export_png.clicked.connect(self.export_png)
-        reset = QPushButton("Reset zoom")
+        reset = QPushButton("Reset view")
+        reset.setToolTip("Full period, both Y axes back to autoscale")
         reset.clicked.connect(self.reset_zoom)
 
         side = QVBoxLayout()
-        side.addWidget(self.pressures)
+        side.addWidget(pressures)
         side.addWidget(temps)
         side.addWidget(clear)
         side.addWidget(self.readout, 1)
@@ -309,24 +360,32 @@ class PlotWindow(QMainWindow):
         side.addLayout(buttons)
 
         # --- plot: pressure (log, left) on the main view, temperature on a second
-        self.plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
+        self.plot = pg.PlotWidget(
+            viewBox=AxisYViewBox(), axisItems={"bottom": pg.DateAxisItem()}
+        )
         self.p: Any = self.plot.getPlotItem()
         self.p.setLogMode(y=True)
         self.p.setLabel("left", "Pressure", units="mbar")
         self.p.getAxis("left").enableAutoSIPrefix(False)
+        self.p.getAxis("left").setStyle(maxTextLevel=0)  # label decades only
         self.p.showGrid(x=True, y=True, alpha=0.2)
         self.p.showAxis("right")
         self.p.setLabel("right", "Temperature (°C)")
-        self.temp_vb = pg.ViewBox()
+        for ax in ("left", "right"):
+            self.p.getAxis(ax).setToolTip(
+                "Drag to move, scroll to zoom this axis (Reset view to undo)"
+            )
+        self.temp_vb = AxisYViewBox()
         self.p.scene().addItem(self.temp_vb)
         self.p.getAxis("right").linkToView(self.temp_vb)
         self.p.getAxis("right").setLogMode(False)  # setLogMode(y) hits both
         self.p.getAxis("right").enableAutoSIPrefix(False)
         self.temp_vb.setXLink(self.p.vb)
         self.p.vb.sigResized.connect(self._sync_views)
-        # wheel/drag act on time; each Y axis autoscales to what is visible
+        # wheel/drag in the plot act on time; on an axis they move/zoom that Y.
+        # Each Y autoscales to what is visible until it is moved by hand.
         for vb in (self.p.vb, self.temp_vb):
-            vb.setMouseEnabled(x=True, y=False)
+            vb.setMouseEnabled(x=True, y=True)
             vb.enableAutoRange(axis=pg.ViewBox.YAxis)
             vb.setAutoVisible(y=True)
         self.p.vb.setLimits(xMin=period.start, xMax=period.end)
@@ -348,7 +407,8 @@ class PlotWindow(QMainWindow):
         self.setCentralWidget(w)
         self.resize(1300, 750)
         self.reset_zoom()
-        self.pressures.setChecked(True)  # pressures shown by default
+        for box in self.pressure_boxes.values():
+            box.setChecked(True)  # pressures shown by default
 
     # --- view plumbing
     def _sync_views(self) -> None:
@@ -362,11 +422,11 @@ class PlotWindow(QMainWindow):
 
     # --- selection / fetching
     def selected_pvs(self) -> list[str]:
-        pvs = pressure_pvs(self.period.rack) if self.pressures.isChecked() else []
-        return pvs + [pv for pv, box in self.temp_boxes.items() if box.isChecked()]
+        boxes = {**self.pressure_boxes, **self.temp_boxes}
+        return [pv for pv, box in boxes.items() if box.isChecked()]
 
     def clear_selection(self) -> None:
-        for box in [self.pressures, *self.temp_boxes.values()]:
+        for box in [*self.pressure_boxes.values(), *self.temp_boxes.values()]:
             box.blockSignals(True)
             box.setChecked(False)
             box.blockSignals(False)
@@ -384,6 +444,7 @@ class PlotWindow(QMainWindow):
                 self._add_curve(pv)
             else:
                 self.pending.add(pv)
+                self.problems.pop(pv, None)
                 self.runner.submit(pv, partial(self._fetch, pv))
         self._status()
 
@@ -391,47 +452,49 @@ class PlotWindow(QMainWindow):
         return self.source.fetch(pv, self.period.start, self.period.end)
 
     def _status(self) -> None:
+        """Persistent status: fetches in progress, then any selected PV problems."""
+        parts: list[str] = []
         if self.pending:
-            self.statusBar().showMessage(f"Fetching {len(self.pending)} PV(s)…")
-        else:
-            self.statusBar().clearMessage()
+            parts.append(f"Fetching {len(self.pending)} PV(s)…")
+        selected = self.selected_pvs()
+        parts += [f"{pv}: {msg}" for pv, msg in self.problems.items() if pv in selected]
+        self.statusBar().showMessage("   |   ".join(parts))
+        self.statusBar().setToolTip("\n".join(parts))
 
     def _fetched(self, pv: str, series: Series) -> None:
         self.pending.discard(pv)
         self.data[pv] = series
+        if not len(series):
+            self.problems[pv] = "no archived data in this period"
         if pv in self.selected_pvs() and pv not in self.curves:
             self._add_curve(pv)
         self._status()
 
     def _fetch_failed(self, pv: str, msg: str) -> None:
+        # not cached in self.data, so re-ticking the box retries the fetch
         self.pending.discard(pv)
+        self.problems[pv] = msg
         self._status()
-        self.statusBar().showMessage(f"{pv}: {msg}", 10000)
 
     def _add_curve(self, pv: str) -> None:
-        s = self.data[pv]
+        x, y = step_xy(self.data[pv], self.period.start, self.period.end)
         name = pv.split("-VA-", 1)[1]
+        colour = curve_colour(pv)
         if pv.endswith(":P"):
-            colour = curve_colour(pv)
-            y = np.where(s.v > 0, s.v, np.nan)  # log axis
-            curve = pg.PlotDataItem(
-                s.t, y, pen=pg.mkPen(colour, width=2), name=name, connect="finite"
-            )
+            # log axis can't show <= 0 (e.g. gauge off reads 0): draw at the floor
+            y = np.where(y > 0, y, PRESSURE_FLOOR)
+            pen = pg.mkPen(colour, width=2)
+            curve = pg.PlotDataItem(x, y, pen=pen, name=name, connect="finite")
             self.p.addItem(curve)
         else:
             tmon = pv[-6:]
-            colour = curve_colour(pv)
             pen = pg.mkPen(colour, width=1.5, style=TEMP_STYLES[tmon])
             name = f"{name} {TEMP_KINDS[tmon]}"
-            curve = pg.PlotDataItem(s.t, s.v, pen=pen, name=name, connect="finite")
+            curve = pg.PlotDataItem(x, y, pen=pen, name=name, connect="finite")
             self.temp_vb.addItem(curve)
         curve.setDownsampling(auto=True, method="peak")
         curve.setClipToView(True)
         self.curves[pv] = curve
-        if not len(s):
-            self.statusBar().showMessage(
-                f"{pv}: no archived data in this period", 10000
-            )
 
     def _remove_curve(self, pv: str) -> None:
         curve = self.curves.pop(pv)
