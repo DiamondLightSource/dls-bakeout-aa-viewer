@@ -8,7 +8,9 @@ import pytest
 from PySide6.QtCore import QPointF
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+# pytest 9 only skips ModuleNotFoundError by default; on headless CI PySide6 is
+# installed but raises ImportError (no libEGL/libGL), so skip on that too
+QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 
 from dls_bakeout_aa_viewer.gui import PRESSURE_FLOOR, MainWindow  # noqa: E402
 from dls_bakeout_aa_viewer.model import GIRDER_TYPES, Series  # noqa: E402

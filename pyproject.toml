@@ -9,7 +9,6 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
 ]
 description = "A tool for viewing archived PVs associated with diamond deb bakeout racks"
 dependencies = [
@@ -22,7 +21,8 @@ dynamic = ["version"]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.11"
+# <3.14: pyside6-essentials 6.9 (pinned for RHEL 8 glibc) has no 3.14 support
+requires-python = ">=3.11,<3.14"
 
 [dependency-groups]
 dev = [
