@@ -68,3 +68,16 @@ def test_value_at_holds_previous_sample():
     assert series.value_at(10) == 1.0
     assert series.value_at(19.9) == 1.0
     assert series.value_at(25) == 2.0
+
+
+def test_step_xy_holds_values_to_end():
+    from dls_bakeout_aa_viewer.model import step_xy
+
+    # single sample from before the period: flat line across the whole period
+    x, y = step_xy(s((50, 999.9)), 100, 400)
+    assert x.tolist() == [100, 400] and y.tolist() == [999.9, 999.9]
+    # steps hold until the next sample; samples after end are dropped
+    x, y = step_xy(s((100, 1), (200, 2), (500, 3)), 100, 400)
+    assert x.tolist() == [100, 200, 200, 400]
+    assert y.tolist() == [1, 1, 2, 2]
+    assert len(step_xy(Series.empty(), 0, 1)[0]) == 0

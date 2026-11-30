@@ -54,3 +54,23 @@ class Series:
         """Value held at time ``when`` (last sample at or before it), NaN if none."""
         i = int(np.searchsorted(self.t, when, side="right")) - 1
         return float(self.v[i]) if i >= 0 else float("nan")
+
+
+def step_xy(series: Series, start: float, end: float) -> tuple[FloatArray, FloatArray]:
+    """Points that draw ``series`` as a step trace over ``[start, end]``.
+
+    The archiver only stores changes, so each value holds until the next sample,
+    and the last one holds to ``end``: a PV stuck at one value may have a single
+    sample (or one from before ``start``) and must still draw across the period.
+    """
+    first = max(int(np.searchsorted(series.t, start, side="right")) - 1, 0)
+    t = np.clip(series.t[first:], start, None)
+    v = series.v[first:]
+    keep = t <= end
+    t, v = t[keep], v[keep]
+    if not len(t):
+        return np.empty(0), np.empty(0)
+    x = np.empty(2 * len(t))
+    x[0::2] = t
+    x[1::2] = np.r_[t[1:], end]
+    return x, np.repeat(v, 2)
